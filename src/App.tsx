@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import Lenis from 'lenis';
-import { AdminPanelModal } from './components/AdminPanelModal';
 import { AtWorkSection } from './components/AtWorkSection';
 import { CursorGlow } from './components/CursorGlow';
 import { DebugViewportBadge } from './components/DebugViewportBadge';
@@ -20,11 +18,18 @@ import { ServicesSection } from './components/ServicesSection';
 import { StatsSection } from './components/StatsSection';
 import { DEFAULT_PROJECTS } from './data/portfolioData';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
-import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import type { ProjectItem } from './types/portfolio';
 import { normalizeProject } from './utils/projectHelpers';
 
+const AdminPanelModal = lazy(() =>
+  import('./components/AdminPanelModal').then((m) => ({ default: m.AdminPanelModal }))
+);
+const ProjectDetailPage = lazy(() =>
+  import('./pages/ProjectDetailPage').then((m) => ({ default: m.ProjectDetailPage }))
+);
+
 gsap.registerPlugin(ScrollTrigger);
+ScrollTrigger.config({ ignoreMobileResize: true });
 
 function syncViewportHeightVar(): number {
   const vh = Math.round(window.visualViewport?.height || window.innerHeight || 900);
@@ -34,9 +39,6 @@ function syncViewportHeightVar(): number {
 
 if (typeof window !== 'undefined') {
   syncViewportHeightVar();
-  if ('scrollRestoration' in window.history) {
-    window.history.scrollRestoration = 'manual';
-  }
 }
 
 function PortfolioHomePage({
@@ -50,91 +52,68 @@ function PortfolioHomePage({
   pendingTargetRef: React.MutableRefObject<string | null>;
   onRegisterScroller: (fn: (target: string) => void) => void;
 }) {
-  const lenisRef = useRef<Lenis | null>(null);
   const reducedMotion = usePrefersReducedMotion();
 
   useEffect(() => {
-    if ('scrollRestoration' in window.history) {
-      window.history.scrollRestoration = 'manual';
-    }
     syncViewportHeightVar();
-    if (!pendingTargetRef.current) {
-      window.scrollTo(0, 0);
-    }
 
-    let userInteractedScroll = false;
-    const markUserScroll = () => {
-      if (window.scrollY > 8) {
-        userInteractedScroll = true;
-      }
-    };
-    window.addEventListener('wheel', () => {
-      userInteractedScroll = true;
-    }, { passive: true, once: true });
-    window.addEventListener('touchmove', () => {
-      userInteractedScroll = true;
-    }, { passive: true, once: true });
-    window.addEventListener('scroll', markUserScroll, { passive: true });
-
+    let lastW = window.innerWidth;
+    let lastH = window.visualViewport?.height || window.innerHeight;
     let refreshTimer: number | null = null;
-    let secondaryRefreshTimer: number | null = null;
     let fallbackReadyTimer: number | null = null;
-    let mediaReady = false;
-    let fontsReady = false;
     let didInitialRefresh = false;
 
-    const runRefreshCycle = () => {
+    const runInitialRefresh = () => {
+      if (didInitialRefresh) return;
+      didInitialRefresh = true;
       syncViewportHeightVar();
       ScrollTrigger.refresh();
-      if (!userInteractedScroll && !pendingTargetRef.current) {
-        if (lenisRef.current) {
-          lenisRef.current.scrollTo(0, { immediate: true });
-        }
-        window.scrollTo(0, 0);
-      }
-      if (secondaryRefreshTimer !== null) {
-        window.clearTimeout(secondaryRefreshTimer);
-      }
-      secondaryRefreshTimer = window.setTimeout(() => {
-        syncViewportHeightVar();
-        ScrollTrigger.refresh();
-        if (!userInteractedScroll && !pendingTargetRef.current) {
-          if (lenisRef.current) {
-            lenisRef.current.scrollTo(0, { immediate: true });
-          }
-          window.scrollTo(0, 0);
-        }
-      }, 300);
-    };
-
-    const tryInitialRefresh = () => {
-      if (didInitialRefresh || !fontsReady || !mediaReady) return;
-      didInitialRefresh = true;
-      runRefreshCycle();
     };
 
     const onMediaReady = () => {
-      mediaReady = true;
-      tryInitialRefresh();
+      runInitialRefresh();
     };
     window.addEventListener('portfolio:media-ready', onMediaReady);
 
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
-        fontsReady = true;
-        tryInitialRefresh();
+        runInitialRefresh();
       });
     } else {
-      fontsReady = true;
+      runInitialRefresh();
     }
 
     fallbackReadyTimer = window.setTimeout(() => {
-      fontsReady = true;
-      mediaReady = true;
-      tryInitialRefresh();
-    }, 900);
+      runInitialRefresh();
+    }, 650);
 
     const scheduleResizeRefresh = () => {
+      const nextW = window.innerWidth;
+      const nextH = window.visualViewport?.height || window.innerHeight;
+      const widthChanged = Math.abs(nextW - lastW) > 1;
+      const largeHeightChange = Math.abs(nextH - lastH) > 120;
+
+      // Ignore minor mobile URL-bar height shifts during scroll so touch scrolling never hitches
+      if (!widthChanged && !largeHeightChange) {
+        return;
+      }
+
+      lastW = nextW;
+      lastH = nextH;
+      syncViewportHeightVar();
+
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        syncViewportHeightVar();
+        ScrollTrigger.refresh();
+      }, 180);
+    };
+
+    const handleOrientation = () => {
+      lastW = window.innerWidth;
+      lastH = window.visualViewport?.height || window.innerHeight;
       syncViewportHeightVar();
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer);
@@ -142,77 +121,40 @@ function PortfolioHomePage({
       refreshTimer = window.setTimeout(() => {
         syncViewportHeightVar();
         ScrollTrigger.refresh();
-      }, 150);
+      }, 220);
     };
 
     window.addEventListener('resize', scheduleResizeRefresh, { passive: true });
-    window.addEventListener('orientationchange', scheduleResizeRefresh, { passive: true });
+    window.addEventListener('orientationchange', handleOrientation, { passive: true });
     window.visualViewport?.addEventListener('resize', scheduleResizeRefresh, { passive: true });
-
-    if (reducedMotion) {
-      return () => {
-        if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-        if (secondaryRefreshTimer !== null) window.clearTimeout(secondaryRefreshTimer);
-        if (fallbackReadyTimer !== null) window.clearTimeout(fallbackReadyTimer);
-        window.removeEventListener('scroll', markUserScroll);
-        window.removeEventListener('portfolio:media-ready', onMediaReady);
-        window.removeEventListener('resize', scheduleResizeRefresh);
-        window.removeEventListener('orientationchange', scheduleResizeRefresh);
-        window.visualViewport?.removeEventListener('resize', scheduleResizeRefresh);
-      };
-    }
-
-    const lenis = new Lenis({
-      duration: 1.15,
-      easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
-      smoothWheel: true,
-    });
-    lenisRef.current = lenis;
-    lenis.scrollTo(0, { immediate: true });
-
-    lenis.on('scroll', ScrollTrigger.update);
-
-    const tickerFn = (time: number) => {
-      lenis.raf(time * 1000);
-    };
-    gsap.ticker.add(tickerFn);
-    gsap.ticker.lagSmoothing(0);
 
     return () => {
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-      if (secondaryRefreshTimer !== null) window.clearTimeout(secondaryRefreshTimer);
       if (fallbackReadyTimer !== null) window.clearTimeout(fallbackReadyTimer);
-      window.removeEventListener('scroll', markUserScroll);
       window.removeEventListener('portfolio:media-ready', onMediaReady);
       window.removeEventListener('resize', scheduleResizeRefresh);
-      window.removeEventListener('orientationchange', scheduleResizeRefresh);
+      window.removeEventListener('orientationchange', handleOrientation);
       window.visualViewport?.removeEventListener('resize', scheduleResizeRefresh);
-      gsap.ticker.remove(tickerFn);
-      lenis.destroy();
-      lenisRef.current = null;
     };
-  }, [reducedMotion]);
+  }, []);
 
   const scrollToTarget = useCallback(
     (target: string) => {
       if (target === '#hero') {
-        if (lenisRef.current && !reducedMotion) {
-          lenisRef.current.scrollTo(0);
-        } else {
-          window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
-        }
+        window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
         return;
       }
-      const el = document.querySelector(target);
+
+      if (target === '#contact') {
+        window.dispatchEvent(new CustomEvent('portfolio:prepare-contact'));
+      }
+
+      const el = document.querySelector<HTMLElement>(target);
       if (!el) return;
       const headerEl = document.querySelector<HTMLElement>('header.site-header');
       const navH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 68;
-      if (lenisRef.current && !reducedMotion) {
-        lenisRef.current.scrollTo(el as HTMLElement, { offset: -navH });
-      } else {
-        const top = Math.max(0, window.scrollY + el.getBoundingClientRect().top - navH);
-        window.scrollTo({ top, behavior: reducedMotion ? 'auto' : 'smooth' });
-      }
+      const top = Math.max(0, Math.round(window.scrollY + el.getBoundingClientRect().top - navH));
+      window.scrollTo({ top, behavior: reducedMotion ? 'auto' : 'smooth' });
     },
     [reducedMotion]
   );
@@ -229,7 +171,7 @@ function PortfolioHomePage({
       ScrollTrigger.refresh();
       scrollToTarget(pending);
       pendingTargetRef.current = null;
-    }, 120);
+    }, 100);
 
     return () => window.clearTimeout(timer);
   }, [pendingTargetRef, scrollToTarget]);
@@ -238,10 +180,9 @@ function PortfolioHomePage({
     <div className="relative bg-[#07050d] text-white">
       <div
         aria-hidden="true"
-        className="film-grain pointer-events-none fixed inset-0 z-[60] opacity-60"
+        className="film-grain pointer-events-none fixed inset-0 z-[60] opacity-55"
       />
 
-      <PageLoader />
       <ScrollProgress />
       <CursorGlow />
 
@@ -310,63 +251,76 @@ function AppContent({
 
   return (
     <>
+      <PageLoader />
       <Navbar onNavigate={handleRootNavigate} />
 
-      <Routes>
-        <Route
-          path="/"
-          element={
-            <PortfolioHomePage
-              projects={projects}
-              onOpenAdmin={onOpenAdmin}
-              pendingTargetRef={pendingTargetRef}
-              onRegisterScroller={handleRegisterScroller}
-            />
-          }
-        />
-        <Route
-          path="/admin"
-          element={
-            <PortfolioHomePage
-              projects={projects}
-              onOpenAdmin={onOpenAdmin}
-              pendingTargetRef={pendingTargetRef}
-              onRegisterScroller={handleRegisterScroller}
-            />
-          }
-        />
-        <Route
-          path="/project/:id"
-          element={
-            <ErrorBoundary fallbackMessage="This project is unavailable right now.">
-              <ProjectDetailPage
+      <Suspense
+        fallback={
+          <div className="min-h-[100svh] bg-[#07050d]" aria-busy="true" />
+        }
+      >
+        <Routes>
+          <Route
+            path="/"
+            element={
+              <PortfolioHomePage
                 projects={projects}
                 onOpenAdmin={onOpenAdmin}
+                pendingTargetRef={pendingTargetRef}
+                onRegisterScroller={handleRegisterScroller}
               />
-            </ErrorBoundary>
-          }
-        />
-        <Route
-          path="*"
-          element={
-            <ErrorBoundary fallbackMessage="This project is unavailable right now.">
-              <ProjectDetailPage
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <PortfolioHomePage
                 projects={projects}
                 onOpenAdmin={onOpenAdmin}
+                pendingTargetRef={pendingTargetRef}
+                onRegisterScroller={handleRegisterScroller}
               />
-            </ErrorBoundary>
-          }
-        />
-      </Routes>
+            }
+          />
+          <Route
+            path="/project/:id"
+            element={
+              <ErrorBoundary fallbackMessage="This project is unavailable right now.">
+                <ProjectDetailPage
+                  projects={projects}
+                  onOpenAdmin={onOpenAdmin}
+                  onBackToPortfolio={() => handleRootNavigate('#work')}
+                />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path="*"
+            element={
+              <ErrorBoundary fallbackMessage="This project is unavailable right now.">
+                <ProjectDetailPage
+                  projects={projects}
+                  onOpenAdmin={onOpenAdmin}
+                  onBackToPortfolio={() => handleRootNavigate('#work')}
+                />
+              </ErrorBoundary>
+            }
+          />
+        </Routes>
+      </Suspense>
 
       <DebugViewportBadge />
 
-      <AdminPanelModal
-        open={adminOpen}
-        projects={projects}
-        onClose={onCloseAdmin}
-        onProjectsChange={onProjectsChange}
-      />
+      {adminOpen && (
+        <Suspense fallback={null}>
+          <AdminPanelModal
+            open={adminOpen}
+            projects={projects}
+            onClose={onCloseAdmin}
+            onProjectsChange={onProjectsChange}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

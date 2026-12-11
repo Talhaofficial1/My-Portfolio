@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef } from 'react';
 import { Code2, Film, Layers } from 'lucide-react';
 import { SERVICES } from '../data/portfolioData';
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
@@ -12,35 +12,38 @@ function ServiceIcon({ name }: { name: ServiceItem['iconName'] }) {
 
 function TiltServiceCard({ service }: { service: ServiceItem }) {
   const reducedMotion = usePrefersReducedMotion();
-  const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
+  const cardRef = useRef<HTMLDivElement>(null);
 
   const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = cardRef.current;
     if (
+      !el ||
       reducedMotion ||
       e.pointerType !== 'mouse' ||
       (typeof window !== 'undefined' && !window.matchMedia('(hover: hover) and (pointer: fine)').matches)
     ) {
       return;
     }
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
     const px = (e.clientX - rect.left) / rect.width - 0.5;
     const py = (e.clientY - rect.top) / rect.height - 0.5;
-    setTilt({
-      rx: Number((-py * 8).toFixed(2)),
-      ry: Number((px * 8).toFixed(2)),
-    });
+    const rx = (-py * 7).toFixed(2);
+    const ry = (px * 7).toFixed(2);
+    el.style.transform = `perspective(1000px) rotateX(${rx}deg) rotateY(${ry}deg)`;
   };
 
-  const resetTilt = () => setTilt({ rx: 0, ry: 0 });
+  const resetTilt = () => {
+    if (cardRef.current) {
+      cardRef.current.style.transform = 'perspective(1000px) rotateX(0deg) rotateY(0deg)';
+    }
+  };
 
   return (
     <div
+      ref={cardRef}
       onPointerMove={handleMove}
       onPointerLeave={resetTilt}
-      className="hover-card-lift group relative flex h-full flex-col justify-between rounded-2xl border border-white/10 bg-white/[0.03] p-[clamp(1.25rem,2.5vw,1.75rem)] backdrop-blur-xl transition-transform duration-200 ease-out will-change-transform active:scale-[0.99]"
-      style={{
-        transform: `perspective(1000px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
-      }}
+      className="hover-card-lift group relative flex h-full flex-col justify-between rounded-2xl border border-white/10 bg-white/[0.03] p-[clamp(1.25rem,2.5vw,1.75rem)] backdrop-blur-xl transition-transform duration-200 ease-out active:scale-[0.99]"
     >
       <div>
         <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-violet-500/25 bg-violet-500/10">

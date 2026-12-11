@@ -68,7 +68,7 @@ export function MissionSection() {
                 wordsRef.current[idx] = el;
               }}
               data-highlight={word.highlight ? 'true' : 'false'}
-              className="inline-block transition-colors duration-150"
+              className="inline-block"
             >
               {word.text}
               {idx < MISSION_WORDS.length - 1 ? '\u00A0' : ''}

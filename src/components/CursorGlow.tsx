@@ -38,25 +38,35 @@ export function CursorGlow() {
     let currentY = targetY;
     let rafId = 0;
 
+    const tick = () => {
+      const dx = targetX - currentX;
+      const dy = targetY - currentY;
+      currentX += dx * 0.16;
+      currentY += dy * 0.16;
+      el.style.transform = `translate3d(${(currentX - 240).toFixed(1)}px, ${(currentY - 240).toFixed(1)}px, 0)`;
+
+      if (Math.abs(dx) < 0.35 && Math.abs(dy) < 0.35) {
+        rafId = 0;
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
     const onMove = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return;
       targetX = e.clientX;
       targetY = e.clientY;
+      if (!rafId) {
+        rafId = requestAnimationFrame(tick);
+      }
     };
 
-    const tick = () => {
-      currentX += (targetX - currentX) * 0.14;
-      currentY += (targetY - currentY) * 0.14;
-      el.style.transform = `translate3d(${currentX - 240}px, ${currentY - 240}px, 0)`;
-      rafId = requestAnimationFrame(tick);
-    };
-
+    el.style.transform = `translate3d(${(currentX - 240).toFixed(1)}px, ${(currentY - 240).toFixed(1)}px, 0)`;
     window.addEventListener('pointermove', onMove, { passive: true });
-    rafId = requestAnimationFrame(tick);
 
     return () => {
       window.removeEventListener('pointermove', onMove);
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
     };
   }, [enabled]);
 

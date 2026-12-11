@@ -378,6 +378,28 @@ export function FinalCtaSection() {
   const currentScaleRef = useRef(1);
   const zoomOriginRef = useRef<Point2D>({ x: 0, y: 0 });
   const sourceDimsRef = useRef<{ w: number; h: number }>({ w: 640, h: 360 });
+  const stageLayoutRef = useRef<{
+    viewW: number;
+    viewH: number;
+    drawW: number;
+    drawH: number;
+    offsetX: number;
+    offsetY: number;
+    maskBaseW: number;
+    maskBaseH: number;
+    rCx: number;
+    rCy: number;
+    maxScale: number;
+    rTL: Point2D;
+    rTR: Point2D;
+    rBR: Point2D;
+    rBL: Point2D;
+  } | null>(null);
+  const lastHeadlineMetricsRef = useRef<{ fontPx: number; widthPx: number; maxHPx: number }>({
+    fontPx: 0,
+    widthPx: 0,
+    maxHPx: 0,
+  });
   const draggingCornerRef = useRef<CornerKey | null>(null);
 
   // Pinned sequence refs
@@ -439,121 +461,21 @@ export function FinalCtaSection() {
     fitOffsetYRef.current = fitOffsetY;
   }, [fitOffsetY]);
 
-  // Draw a specific frame onto the DPR-aware contain-fit <canvas>
-  const drawFrameToCanvas = useCallback((frameIdx: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const clampedIdx = Math.max(0, Math.min(TOTAL_FRAMES - 1, frameIdx));
-    currentFrameIdxRef.current = clampedIdx;
-
-    const cache = framesCacheRef.current;
-    let img = cache[clampedIdx];
-    if (!img || !img.complete || img.naturalWidth === 0) {
-      for (let offset = 1; offset < TOTAL_FRAMES; offset++) {
-        const earlier = clampedIdx - offset;
-        if (earlier >= 0 && cache[earlier]?.complete && (cache[earlier]?.naturalWidth ?? 0) > 0) {
-          img = cache[earlier];
-          break;
-        }
-        const later = clampedIdx + offset;
-        if (
-          later < TOTAL_FRAMES &&
-          cache[later]?.complete &&
-          (cache[later]?.naturalWidth ?? 0) > 0
-        ) {
-          img = cache[later];
-          break;
-        }
-      }
-    }
-
-    if (!img || !img.complete || img.naturalWidth === 0) return;
-
-    sourceDimsRef.current = { w: img.naturalWidth, h: img.naturalHeight };
-
+  // Recompute contain-fit stage geometry ONLY on mount, resize, image metadata, or debug changes (never per scroll tick)
+  const syncStageLayout = useCallback(() => {
     const stage = pinStageRef.current;
-    const rect = stage
-      ? stage.getBoundingClientRect()
-      : canvas.parentElement?.getBoundingClientRect();
-    if (!rect || rect.width === 0 || rect.height === 0) return;
+    if (!stage) return null;
 
-    const { drawW, drawH, offsetX, offsetY } = computeContainFit(
-      rect.width,
-      rect.height,
-      img.naturalWidth,
-      img.naturalHeight,
-      fitScaleRef.current,
-      fitOffsetYRef.current
-    );
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetW = Math.max(1, Math.round(drawW * dpr));
-    const targetH = Math.max(1, Math.round(drawH * dpr));
-
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-
-    canvas.style.left = `${offsetX.toFixed(2)}px`;
-    canvas.style.top = `${offsetY.toFixed(2)}px`;
-    canvas.style.width = `${drawW.toFixed(2)}px`;
-    canvas.style.height = `${drawH.toFixed(2)}px`;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.clearRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-  }, []);
-
-  // Imperative updater for mask polygon, sharp pixel text, zoom, and seamless dark handoff
-  const applySequenceState = useCallback((progress: number) => {
-    const pinStage = pinStageRef.current;
-    const zoomGroup = zoomGroupRef.current;
-    const mediaWrap = mediaWrapRef.current;
-    const screenMask = screenMaskRef.current;
-    const headlineStage = headlineStageRef.current;
-    const headlineText = headlineTextRef.current;
-    const storyIntro = storyIntroRef.current;
-
-    if (!pinStage || !storyIntro) {
-      return;
-    }
-
-    if (reducedMotion) {
-      storyIntro.style.opacity = '1';
-      storyIntro.style.transform = 'none';
-      return;
-    }
-
-    if (
-      !zoomGroup ||
-      !mediaWrap ||
-      !screenMask ||
-      !headlineStage ||
-      !headlineText
-    ) {
-      return;
-    }
-
-    const p = clamp(progress, 0, 1);
-    progressRef.current = p;
-
-    const rect = pinStage.getBoundingClientRect();
+    const rect = stage.getBoundingClientRect();
     const viewW =
       rect.width || document.documentElement.clientWidth || window.innerWidth || 1440;
     const viewH = rect.height || window.innerHeight || 900;
-
-    // Contain-fit geometry matching the <canvas> / <video> element inside pinStage
-    const targetW = viewW;
-    const targetH = viewH;
     const srcW = sourceDimsRef.current.w || 640;
     const srcH = sourceDimsRef.current.h || 360;
+
     const { drawW, drawH, offsetX, offsetY } = computeContainFit(
-      targetW,
-      targetH,
+      viewW,
+      viewH,
       srcW,
       srcH,
       fitScaleRef.current,
@@ -576,34 +498,22 @@ export function FinalCtaSection() {
       frameGlowRef.current.style.height = `${(drawH * 1.18).toFixed(2)}px`;
     }
 
-    const openAtNow = clamp(openAtRef.current, 0.2, 0.7);
-    const footageProgress = clamp(p / Math.max(0.05, openAtNow), 0, 1);
+    const canvas = canvasRef.current;
+    if (canvas && !useVideoFallback) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.max(1, Math.round(drawW * dpr));
+      const targetH = Math.max(1, Math.round(drawH * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+    }
 
-    const activeBaseQuad = resolveQuadAtFootageProgress(footageProgress, cornersRef.current);
-    const activeQuad = applyQuadOverscan(activeBaseQuad, overscanRef.current);
     const restingQuad = applyQuadOverscan(cornersRef.current, overscanRef.current);
-
     const mapPt = (pt: Point2D): Point2D => ({
       x: offsetX + pt.x * drawW,
       y: offsetY + pt.y * drawH,
     });
-
-    const tl = mapPt(activeQuad.tl);
-    const tr = mapPt(activeQuad.tr);
-    const br = mapPt(activeQuad.br);
-    const bl = mapPt(activeQuad.bl);
-
-    const minX = Math.min(tl.x, bl.x);
-    const maxX = Math.max(tr.x, br.x);
-    const minY = Math.min(tl.y, tr.y);
-    const maxY = Math.max(bl.y, br.y);
-
-    const polyW = Math.max(40, maxX - minX);
-    const polyH = Math.max(30, maxY - minY);
-    const cx = (tl.x + tr.x + br.x + bl.x) * 0.25;
-    const cy = (tl.y + tr.y + br.y + bl.y) * 0.25;
-
-    // Keep zoom origin anchored to resting SCREEN_CORNERS center once open/zooming
     const rTL = mapPt(restingQuad.tl);
     const rTR = mapPt(restingQuad.tr);
     const rBR = mapPt(restingQuad.br);
@@ -612,54 +522,12 @@ export function FinalCtaSection() {
     const rMaxX = Math.max(rTR.x, rBR.x);
     const rMinY = Math.min(rTL.y, rTR.y);
     const rMaxY = Math.max(rBL.y, rBR.y);
+    const rPolyW = Math.max(40, rMaxX - rMinX);
+    const rPolyH = Math.max(30, rMaxY - rMinY);
     const rCx = (rTL.x + rTR.x + rBR.x + rBL.x) * 0.25;
     const rCy = (rTL.y + rTR.y + rBR.y + rBL.y) * 0.25;
     zoomOriginRef.current = { x: rCx, y: rCy };
 
-    // Apply homography matrix3d to glossy black #020103 rounded-corner mask
-    const maskBaseW = Math.max(100, Math.round(polyW));
-    const maskBaseH = Math.max(60, Math.round(polyH));
-    screenMask.style.width = `${maskBaseW}px`;
-    screenMask.style.height = `${maskBaseH}px`;
-    screenMask.style.transformOrigin = '0 0';
-    screenMask.style.transform = computeQuadMatrix3d(maskBaseW, maskBaseH, tl, tr, br, bl);
-
-    // 1. Progress 0..openAt (0-45%): footage plays (laptop opens)
-    if (useVideoFallback) {
-      const video = videoRef.current;
-      if (video && Number.isFinite(video.duration) && video.duration > 0) {
-        const targetTime = Math.min(video.duration, Math.max(0, footageProgress * video.duration));
-        if (Math.abs(video.currentTime - targetTime) > 0.015) {
-          video.currentTime = targetTime;
-        }
-      }
-    } else {
-      const targetIdx = Math.min(
-        TOTAL_FRAMES - 1,
-        Math.max(0, Math.round(footageProgress * (TOTAL_FRAMES - 1)))
-      );
-      if (targetIdx !== currentFrameIdxRef.current) {
-        drawFrameToCanvas(targetIdx);
-      }
-    }
-
-    // 2. Mask turns fully ON (opacity 1) from ~60% lid open (footageProgress >= 0.41) through end of zoom
-    const maskOnT = smoothstep(0.35, 0.41, footageProgress);
-    screenMask.style.opacity = USE_SCREEN_MASK ? String(maskOnT) : '0';
-
-    // 3. Progress 45-55%: Headline fades in centered inside the black screen
-    const headlineStart = openAtNow;
-    const headlineEnd = Math.min(0.6, openAtNow + 0.1);
-    const headlineFadeT = smoothstep(headlineStart, headlineEnd, p);
-
-    // 4. Progress 55-90%: Zoom into the black screen until it fills the viewport edge-to-edge
-    const zoomStart = headlineEnd;
-    const zoomEnd = 0.9;
-    const rawZoomT = clamp((p - zoomStart) / Math.max(0.05, zoomEnd - zoomStart), 0, 1);
-    const zoomEaseIn = Math.pow(rawZoomT, 2.05);
-
-    const rPolyW = Math.max(40, rMaxX - rMinX);
-    const rPolyH = Math.max(30, rMaxY - rMinY);
     const coverScaleX = Math.max(
       rCx / Math.max(8, rCx - rMinX),
       (viewW - rCx) / Math.max(8, rMaxX - rCx)
@@ -669,134 +537,428 @@ export function FinalCtaSection() {
       (viewH - rCy) / Math.max(8, rMaxY - rCy)
     );
     const coverRatio = Math.max(viewW / rPolyW, viewH / rPolyH);
-    const maxScale =
-      Math.max(coverRatio, coverScaleX, coverScaleY) * maxZoomFactorRef.current;
+    const maxScale = Math.max(coverRatio, coverScaleX, coverScaleY) * maxZoomFactorRef.current;
 
-    const currentScale = lerp(1, maxScale, zoomEaseIn);
-    currentScaleRef.current = currentScale;
-
-    // 5. Progress 90-100%: Seamless fade out from #020103 black screen straight into #07050d (~8% of scroll)
-    const handoffFadeOut = 1 - smoothstep(0.91, 0.99, p);
-
-    zoomGroup.style.transformOrigin = `${rCx.toFixed(1)}px ${rCy.toFixed(1)}px`;
-    zoomGroup.style.transform = `scale(${currentScale.toFixed(4)})`;
-    zoomGroup.style.opacity = String(handoffFadeOut);
-
-    // 6. Crisp un-scaled headline centered inside screen polygon, max-width 68% of polygon width
-    const scaledMinY = rCy + (minY - rCy) * currentScale;
-    const scaledMaxY = rCy + (maxY - rCy) * currentScale;
-    const livePolyW = polyW * currentScale;
-    const livePolyH = Math.max(24, scaledMaxY - scaledMinY);
-    const visibleScreenW = Math.min(livePolyW, viewW * currentScale * 0.85);
-    const maxHeadlineW = Math.min(livePolyW * 0.68, viewW * 0.86);
-    const liveFontPx = Math.max(
-      9.5,
-      Math.min(visibleScreenW * 0.056, livePolyH * 0.24, viewW * 0.088, viewH * 0.16)
-    );
-    const headlineRisePx = Math.round(lerp(12, 0, headlineFadeT));
-
-    const liveCx = rCx + (cx - rCx) * currentScale;
-    const liveCy = rCy + (cy - rCy) * currentScale;
-    headlineStage.style.left = `${liveCx.toFixed(1)}px`;
-    headlineStage.style.top = `${liveCy.toFixed(1)}px`;
-    headlineStage.style.width = `${Math.max(40, Math.round(maxHeadlineW))}px`;
-    headlineStage.style.maxWidth = `${Math.max(40, Math.round(maxHeadlineW))}px`;
-    headlineStage.style.overflow = rawZoomT >= 0.995 ? 'visible' : 'hidden';
-    headlineStage.style.transform = `translate3d(-50%, -50%, 0) translate3d(0, ${headlineRisePx}px, 0)`;
-    headlineStage.style.opacity = String(headlineFadeT * handoffFadeOut);
-    headlineStage.style.maxHeight = `${Math.max(40, livePolyH * 0.88).toFixed(1)}px`;
-    headlineText.style.fontSize = `${liveFontPx.toFixed(2)}px`;
-
-    // 7. Progress 90-100%: Next section fades in and slides up (translateY 40px -> 0) simultaneously
-    const storyT = smoothstep(0.91, 0.99, p);
-    const storyY = Math.round(lerp(40, 0, storyT));
-    storyIntro.style.opacity = String(storyT);
-    storyIntro.style.transform = `translate3d(0, ${storyY}px, 0)`;
-
-    // Update debug overlay handles (mapped to resting SCREEN_CORNERS + overscan and scaled with live zoom)
-    const mapScaledPt = (pt: Point2D): Point2D => ({
-      x: rCx + (pt.x - rCx) * currentScale,
-      y: rCy + (pt.y - rCy) * currentScale,
-    });
-    const dTL = mapScaledPt(rTL);
-    const dTR = mapScaledPt(rTR);
-    const dBR = mapScaledPt(rBR);
-    const dBL = mapScaledPt(rBL);
-
-    if (debugPolyRef.current) {
-      debugPolyRef.current.setAttribute(
-        'points',
-        `${dTL.x.toFixed(1)},${dTL.y.toFixed(1)} ${dTR.x.toFixed(1)},${dTR.y.toFixed(
-          1
-        )} ${dBR.x.toFixed(1)},${dBR.y.toFixed(1)} ${dBL.x.toFixed(1)},${dBL.y.toFixed(1)}`
-      );
+    const maskBaseW = Math.max(100, Math.round(rPolyW));
+    const maskBaseH = Math.max(60, Math.round(rPolyH));
+    const screenMask = screenMaskRef.current;
+    if (screenMask) {
+      screenMask.style.width = `${maskBaseW}px`;
+      screenMask.style.height = `${maskBaseH}px`;
+      screenMask.style.transformOrigin = '0 0';
     }
 
-    const mappedCorners: Record<CornerKey, Point2D> = { tl: dTL, tr: dTR, br: dBR, bl: dBL };
-    CORNER_KEYS.forEach((key) => {
-      const btn = debugHandleRefs.current[key];
-      if (!btn) return;
-      const pt = mappedCorners[key];
-      btn.style.left = `${pt.x.toFixed(1)}px`;
-      btn.style.top = `${pt.y.toFixed(1)}px`;
-    });
-  }, [drawFrameToCanvas, reducedMotion, useVideoFallback]);
+    const layout = {
+      viewW,
+      viewH,
+      drawW,
+      drawH,
+      offsetX,
+      offsetY,
+      maskBaseW,
+      maskBaseH,
+      rCx,
+      rCy,
+      maxScale,
+      rTL,
+      rTR,
+      rBR,
+      rBL,
+    };
+    stageLayoutRef.current = layout;
+    return layout;
+  }, [useVideoFallback]);
 
-  // Preload all TOTAL_FRAMES sequence images; fall back to MP4 if frame-001 cannot load
+  // Draw a specific frame onto the DPR-aware contain-fit <canvas>
+  const drawFrameToCanvas = useCallback(
+    (frameIdx: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      const clampedIdx = Math.max(0, Math.min(TOTAL_FRAMES - 1, frameIdx));
+      currentFrameIdxRef.current = clampedIdx;
+
+      const cache = framesCacheRef.current;
+      let img = cache[clampedIdx];
+      if (!img || !img.complete || img.naturalWidth === 0) {
+        for (let offset = 1; offset < TOTAL_FRAMES; offset++) {
+          const earlier = clampedIdx - offset;
+          if (earlier >= 0 && cache[earlier]?.complete && (cache[earlier]?.naturalWidth ?? 0) > 0) {
+            img = cache[earlier];
+            break;
+          }
+          const later = clampedIdx + offset;
+          if (
+            later < TOTAL_FRAMES &&
+            cache[later]?.complete &&
+            (cache[later]?.naturalWidth ?? 0) > 0
+          ) {
+            img = cache[later];
+            break;
+          }
+        }
+      }
+
+      if (!img || !img.complete || img.naturalWidth === 0) return;
+
+      if (
+        sourceDimsRef.current.w !== img.naturalWidth ||
+        sourceDimsRef.current.h !== img.naturalHeight
+      ) {
+        sourceDimsRef.current = { w: img.naturalWidth, h: img.naturalHeight };
+        syncStageLayout();
+      }
+
+      if (!stageLayoutRef.current) {
+        syncStageLayout();
+      }
+
+      const targetW = canvas.width;
+      const targetH = canvas.height;
+      if (targetW === 0 || targetH === 0) return;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+    },
+    [syncStageLayout]
+  );
+
+  // Imperative updater using cached geometry and GPU-composited transforms (zero per-frame layout reads)
+  const applySequenceState = useCallback(
+    (progress: number) => {
+      const pinStage = pinStageRef.current;
+      const zoomGroup = zoomGroupRef.current;
+      const mediaWrap = mediaWrapRef.current;
+      const screenMask = screenMaskRef.current;
+      const headlineStage = headlineStageRef.current;
+      const headlineText = headlineTextRef.current;
+      const storyIntro = storyIntroRef.current;
+
+      if (!pinStage || !storyIntro) {
+        return;
+      }
+
+      if (reducedMotion) {
+        storyIntro.style.opacity = '1';
+        storyIntro.style.transform = 'none';
+        return;
+      }
+
+      if (
+        !zoomGroup ||
+        !mediaWrap ||
+        !screenMask ||
+        !headlineStage ||
+        !headlineText
+      ) {
+        return;
+      }
+
+      const layout = stageLayoutRef.current ?? syncStageLayout();
+      if (!layout) return;
+
+      const {
+        viewW,
+        viewH,
+        drawW,
+        drawH,
+        offsetX,
+        offsetY,
+        maskBaseW,
+        maskBaseH,
+        rCx,
+        rCy,
+        maxScale,
+        rTL,
+        rTR,
+        rBR,
+        rBL,
+      } = layout;
+
+      const p = clamp(progress, 0, 1);
+      progressRef.current = p;
+
+      const openAtNow = clamp(openAtRef.current, 0.2, 0.7);
+      const footageProgress = clamp(p / Math.max(0.05, openAtNow), 0, 1);
+
+      const activeBaseQuad = resolveQuadAtFootageProgress(footageProgress, cornersRef.current);
+      const activeQuad = applyQuadOverscan(activeBaseQuad, overscanRef.current);
+
+      const mapPt = (pt: Point2D): Point2D => ({
+        x: offsetX + pt.x * drawW,
+        y: offsetY + pt.y * drawH,
+      });
+
+      const tl = mapPt(activeQuad.tl);
+      const tr = mapPt(activeQuad.tr);
+      const br = mapPt(activeQuad.br);
+      const bl = mapPt(activeQuad.bl);
+
+      const minX = Math.min(tl.x, bl.x);
+      const maxX = Math.max(tr.x, br.x);
+      const minY = Math.min(tl.y, tr.y);
+      const maxY = Math.max(bl.y, br.y);
+
+      const polyW = Math.max(40, maxX - minX);
+      const cx = (tl.x + tr.x + br.x + bl.x) * 0.25;
+      const cy = (tl.y + tr.y + br.y + bl.y) * 0.25;
+
+      // Apply transform-only homography matrix3d using constant maskBaseW/maskBaseH (no layout reflow)
+      screenMask.style.transform = computeQuadMatrix3d(maskBaseW, maskBaseH, tl, tr, br, bl);
+
+      // 1. Progress 0..openAt (0-45%): footage plays (laptop opens)
+      if (useVideoFallback) {
+        const video = videoRef.current;
+        if (video && Number.isFinite(video.duration) && video.duration > 0) {
+          const targetTime = Math.min(video.duration, Math.max(0, footageProgress * video.duration));
+          if (Math.abs(video.currentTime - targetTime) > 0.015) {
+            video.currentTime = targetTime;
+          }
+        }
+      } else {
+        const targetIdx = Math.min(
+          TOTAL_FRAMES - 1,
+          Math.max(0, Math.round(footageProgress * (TOTAL_FRAMES - 1)))
+        );
+        if (targetIdx !== currentFrameIdxRef.current) {
+          drawFrameToCanvas(targetIdx);
+        }
+      }
+
+      // 2. Mask turns fully ON (opacity 1) from ~60% lid open (footageProgress >= 0.41) through end of zoom
+      const maskOnT = smoothstep(0.35, 0.41, footageProgress);
+      screenMask.style.opacity = USE_SCREEN_MASK ? String(maskOnT) : '0';
+
+      // 3. Progress 45-55%: Headline fades in centered inside the black screen
+      const headlineStart = openAtNow;
+      const headlineEnd = Math.min(0.6, openAtNow + 0.1);
+      const headlineFadeT = smoothstep(headlineStart, headlineEnd, p);
+
+      // 4. Progress 55-90%: Zoom into the black screen until it fills the viewport edge-to-edge
+      const zoomStart = headlineEnd;
+      const zoomEnd = 0.9;
+      const rawZoomT = clamp((p - zoomStart) / Math.max(0.05, zoomEnd - zoomStart), 0, 1);
+      const zoomEaseIn = Math.pow(rawZoomT, 2.05);
+
+      const currentScale = lerp(1, maxScale, zoomEaseIn);
+      currentScaleRef.current = currentScale;
+
+      // 5. Progress 90-100%: Seamless fade out from #020103 black screen straight into #07050d (~8% of scroll)
+      const handoffFadeOut = 1 - smoothstep(0.91, 0.99, p);
+
+      zoomGroup.style.transformOrigin = `${rCx.toFixed(1)}px ${rCy.toFixed(1)}px`;
+      zoomGroup.style.transform = `scale(${currentScale.toFixed(4)})`;
+      zoomGroup.style.opacity = String(handoffFadeOut);
+
+      // 6. Crisp un-scaled headline centered inside screen polygon (only mutate font/box when delta >= 0.75px)
+      const headlineOpacity = headlineFadeT * handoffFadeOut;
+      headlineStage.style.opacity = String(headlineOpacity);
+
+      if (headlineOpacity > 0.002) {
+        const scaledMinY = rCy + (minY - rCy) * currentScale;
+        const scaledMaxY = rCy + (maxY - rCy) * currentScale;
+        const livePolyW = polyW * currentScale;
+        const livePolyH = Math.max(24, scaledMaxY - scaledMinY);
+        const visibleScreenW = Math.min(livePolyW, viewW * currentScale * 0.85);
+        const maxHeadlineW = Math.max(40, Math.round(Math.min(livePolyW * 0.68, viewW * 0.86)));
+        const liveFontPx = Number(
+          Math.max(
+            9.5,
+            Math.min(visibleScreenW * 0.056, livePolyH * 0.24, viewW * 0.088, viewH * 0.16)
+          ).toFixed(2)
+        );
+        const maxHeadlineH = Math.round(Math.max(40, livePolyH * 0.88));
+        const headlineRisePx = Math.round(lerp(12, 0, headlineFadeT));
+
+        const liveCx = rCx + (cx - rCx) * currentScale;
+        const liveCy = rCy + (cy - rCy) * currentScale;
+        headlineStage.style.overflow = rawZoomT >= 0.995 ? 'visible' : 'hidden';
+        headlineStage.style.transform = `translate3d(${liveCx.toFixed(1)}px, ${(
+          liveCy + headlineRisePx
+        ).toFixed(1)}px, 0) translate3d(-50%, -50%, 0)`;
+
+        const lastH = lastHeadlineMetricsRef.current;
+        if (Math.abs(lastH.widthPx - maxHeadlineW) >= 2) {
+          lastH.widthPx = maxHeadlineW;
+          headlineStage.style.width = `${maxHeadlineW}px`;
+          headlineStage.style.maxWidth = `${maxHeadlineW}px`;
+        }
+        if (Math.abs(lastH.maxHPx - maxHeadlineH) >= 2) {
+          lastH.maxHPx = maxHeadlineH;
+          headlineStage.style.maxHeight = `${maxHeadlineH}px`;
+        }
+        if (Math.abs(lastH.fontPx - liveFontPx) >= 0.6) {
+          lastH.fontPx = liveFontPx;
+          headlineText.style.fontSize = `${liveFontPx}px`;
+        }
+      }
+
+      // 7. Progress 90-100%: Next section fades in and slides up (translateY 40px -> 0) simultaneously
+      const storyT = smoothstep(0.91, 0.99, p);
+      const storyY = Math.round(lerp(40, 0, storyT));
+      storyIntro.style.opacity = String(storyT);
+      storyIntro.style.transform = `translate3d(0, ${storyY}px, 0)`;
+
+      // Update debug overlay handles ONLY when ?debug=1 is active
+      if (debugMode) {
+        const mapScaledPt = (pt: Point2D): Point2D => ({
+          x: rCx + (pt.x - rCx) * currentScale,
+          y: rCy + (pt.y - rCy) * currentScale,
+        });
+        const dTL = mapScaledPt(rTL);
+        const dTR = mapScaledPt(rTR);
+        const dBR = mapScaledPt(rBR);
+        const dBL = mapScaledPt(rBL);
+
+        if (debugPolyRef.current) {
+          debugPolyRef.current.setAttribute(
+            'points',
+            `${dTL.x.toFixed(1)},${dTL.y.toFixed(1)} ${dTR.x.toFixed(1)},${dTR.y.toFixed(
+              1
+            )} ${dBR.x.toFixed(1)},${dBR.y.toFixed(1)} ${dBL.x.toFixed(1)},${dBL.y.toFixed(1)}`
+          );
+        }
+
+        const mappedCorners: Record<CornerKey, Point2D> = { tl: dTL, tr: dTR, br: dBR, bl: dBL };
+        CORNER_KEYS.forEach((key) => {
+          const btn = debugHandleRefs.current[key];
+          if (!btn) return;
+          const pt = mappedCorners[key];
+          btn.style.left = `${pt.x.toFixed(1)}px`;
+          btn.style.top = `${pt.y.toFixed(1)}px`;
+        });
+      }
+    },
+    [debugMode, drawFrameToCanvas, reducedMotion, syncStageLayout, useVideoFallback]
+  );
+
+  // Load frame-001 immediately, then load remaining 119 frames in prioritized batches once section nears viewport
   useEffect(() => {
     if (reducedMotion || useVideoFallback) return;
 
     let cancelled = false;
+    let remainingStarted = false;
     const cache: Array<HTMLImageElement | null> = new Array(TOTAL_FRAMES).fill(null);
     framesCacheRef.current = cache;
 
-    for (let i = 0; i < TOTAL_FRAMES; i++) {
-      const img = new window.Image();
-      img.decoding = 'async';
-      img.onload = () => {
-        if (cancelled) return;
-        if (i === 0) {
-          sourceDimsRef.current = { w: img.naturalWidth, h: img.naturalHeight };
-          setPosterReady(true);
-          drawFrameToCanvas(0);
-          applySequenceState(progressRef.current);
-          window.dispatchEvent(new CustomEvent('portfolio:media-ready'));
-        } else if (i === currentFrameIdxRef.current) {
-          drawFrameToCanvas(i);
-          applySequenceState(progressRef.current);
+    const loadSingleFrame = (idx: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (cancelled || cache[idx]) {
+          resolve();
+          return;
+        }
+        const img = new window.Image();
+        img.decoding = 'async';
+        img.onload = () => {
+          if (!cancelled) {
+            if (idx === 0) {
+              sourceDimsRef.current = { w: img.naturalWidth, h: img.naturalHeight };
+              syncStageLayout();
+              setPosterReady(true);
+              drawFrameToCanvas(0);
+              applySequenceState(progressRef.current);
+            } else if (idx === currentFrameIdxRef.current) {
+              drawFrameToCanvas(idx);
+              applySequenceState(progressRef.current);
+            }
+          }
+          resolve();
+        };
+        img.onerror = () => {
+          if (!cancelled && idx === 0) {
+            setUseVideoFallback(true);
+          }
+          resolve();
+        };
+        cache[idx] = img;
+        img.src = getLaptopFrameSrc(idx + 1);
+      });
+
+    // Always load frame 0 eagerly (~10KB poster)
+    void loadSingleFrame(0);
+
+    // Prioritize keyframes (stride 4) then in-between frames with a concurrency pool of 6
+    const startRemainingQueue = () => {
+      if (remainingStarted || cancelled) return;
+      remainingStarted = true;
+
+      const queue: number[] = [];
+      for (let i = 4; i < TOTAL_FRAMES; i += 4) queue.push(i);
+      for (let i = 1; i < TOTAL_FRAMES; i++) {
+        if (i % 4 !== 0) queue.push(i);
+      }
+
+      let cursor = 0;
+      const runWorker = async () => {
+        while (!cancelled && cursor < queue.length) {
+          const nextIdx = queue[cursor++];
+          await loadSingleFrame(nextIdx);
         }
       };
-      img.onerror = () => {
-        if (cancelled) return;
-        if (i === 0) {
-          setUseVideoFallback(true);
-          window.dispatchEvent(new CustomEvent('portfolio:media-ready'));
-        }
-      };
-      img.src = getLaptopFrameSrc(i + 1);
-      cache[i] = img;
+
+      const concurrency = 6;
+      for (let w = 0; w < concurrency; w++) {
+        void runWorker();
+      }
+    };
+
+    const section = sectionRef.current;
+    let observer: IntersectionObserver | null = null;
+    if (section) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting) {
+            startRemainingQueue();
+            observer?.disconnect();
+          }
+        },
+        { rootMargin: '1400px 0px' }
+      );
+      observer.observe(section);
     }
 
-    const handleResize = () => {
+    const onPrepareContact = () => startRemainingQueue();
+    window.addEventListener('portfolio:prepare-contact', onPrepareContact);
+
+    let lastW = window.innerWidth;
+    let lastH = window.visualViewport?.height || window.innerHeight;
+    const handleResize = (force = false) => {
+      const nextW = window.innerWidth;
+      const nextH = window.visualViewport?.height || window.innerHeight;
+      if (!force && Math.abs(nextW - lastW) <= 1 && Math.abs(nextH - lastH) <= 120) {
+        return;
+      }
+      lastW = nextW;
+      lastH = nextH;
+      syncStageLayout();
       drawFrameToCanvas(currentFrameIdxRef.current);
       applySequenceState(progressRef.current);
     };
-    window.addEventListener('resize', handleResize, { passive: true });
-    window.addEventListener('orientationchange', handleResize, { passive: true });
-    window.visualViewport?.addEventListener('resize', handleResize, { passive: true });
+    const onResize = () => handleResize(false);
+    const onOrientation = () => handleResize(true);
+
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('orientationchange', onOrientation, { passive: true });
+    window.visualViewport?.addEventListener('resize', onResize, { passive: true });
 
     return () => {
       cancelled = true;
-      window.removeEventListener('resize', handleResize);
-      window.removeEventListener('orientationchange', handleResize);
-      window.visualViewport?.removeEventListener('resize', handleResize);
+      observer?.disconnect();
+      window.removeEventListener('portfolio:prepare-contact', onPrepareContact);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onOrientation);
+      window.visualViewport?.removeEventListener('resize', onResize);
     };
-  }, [reducedMotion, useVideoFallback, drawFrameToCanvas, applySequenceState]);
+  }, [reducedMotion, useVideoFallback, drawFrameToCanvas, applySequenceState, syncStageLayout]);
 
   // Re-apply layout when debug sliders or dragged corners change
   useLayoutEffect(() => {
     fitScaleRef.current = fitScale;
     fitOffsetYRef.current = fitOffsetY;
+    syncStageLayout();
     if (!useVideoFallback) {
       drawFrameToCanvas(currentFrameIdxRef.current);
     }
@@ -804,6 +966,7 @@ export function FinalCtaSection() {
   }, [
     applySequenceState,
     drawFrameToCanvas,
+    syncStageLayout,
     useVideoFallback,
     corners,
     overscan,
@@ -814,7 +977,7 @@ export function FinalCtaSection() {
     debugMode,
   ]);
 
-  // GSAP ScrollTrigger cinematic timeline (pinned 450vh desktop, 320vh mobile, scrub: 1)
+  // GSAP ScrollTrigger cinematic timeline (pinned 200vh desktop, 145vh mobile, responsive scrub: 0.35)
   useEffect(() => {
     const pinStage = pinStageRef.current;
     const contactWrap = contactWrapRef.current;
@@ -830,8 +993,9 @@ export function FinalCtaSection() {
     const mm = gsap.matchMedia(pinStage);
 
     const buildTimeline = (isMobile: boolean) => {
-      const pinDistance = isMobile ? '+=320%' : '+=450%';
+      const pinDistance = isMobile ? '+=145%' : '+=200%';
 
+      syncStageLayout();
       if (!useVideoFallback) {
         drawFrameToCanvas(0);
       }
@@ -845,10 +1009,11 @@ export function FinalCtaSection() {
           start: 'top top',
           end: pinDistance,
           pin: true,
-          scrub: 1,
+          scrub: 0.35,
           anticipatePin: 1,
           invalidateOnRefresh: true,
           onRefresh: () => {
+            syncStageLayout();
             if (!useVideoFallback) {
               drawFrameToCanvas(currentFrameIdxRef.current);
             }
@@ -862,19 +1027,20 @@ export function FinalCtaSection() {
 
       tl.to(scrubProxy, { p: 1, duration: 1, ease: 'none' }, 0);
 
-      // Final glass contact panel fades up directly beneath as it enters the viewport
+      // Final glass contact panel reveals cleanly once when reaching viewport (never traps or stays hidden)
       gsap.fromTo(
         contactWrap,
-        { opacity: 0, y: 28 },
+        { opacity: 0, y: 20 },
         {
           opacity: 1,
           y: 0,
+          duration: 0.45,
           ease: 'power2.out',
+          clearProps: 'transform',
           scrollTrigger: {
             trigger: contactWrap,
             start: 'top 92%',
-            end: 'top 62%',
-            scrub: 1,
+            once: true,
             invalidateOnRefresh: true,
           },
         }
@@ -889,10 +1055,16 @@ export function FinalCtaSection() {
       buildTimeline(true);
     });
 
+    const ensureContactVisible = () => {
+      gsap.to(contactWrap, { opacity: 1, y: 0, duration: 0.25, overwrite: 'auto' });
+    };
+    window.addEventListener('portfolio:prepare-contact', ensureContactVisible);
+
     return () => {
+      window.removeEventListener('portfolio:prepare-contact', ensureContactVisible);
       mm.revert();
     };
-  }, [reducedMotion, useVideoFallback, drawFrameToCanvas, applySequenceState]);
+  }, [reducedMotion, useVideoFallback, drawFrameToCanvas, applySequenceState, syncStageLayout]);
 
   // ?debug=1 gutter & horizontal overflow audit for the "This one's yours." section
   useEffect(() => {
@@ -1059,8 +1231,11 @@ export function FinalCtaSection() {
   };
 
   const focusForm = () => {
-    nameInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    window.setTimeout(() => nameInputRef.current?.focus(), 350);
+    nameInputRef.current?.scrollIntoView({
+      behavior: reducedMotion ? 'auto' : 'smooth',
+      block: 'center',
+    });
+    window.setTimeout(() => nameInputRef.current?.focus(), reducedMotion ? 20 : 350);
   };
 
   const buildDirectMailto = () => {
@@ -1325,7 +1500,7 @@ export function FinalCtaSection() {
         {!reducedMotion && (
           <div
             ref={headlineStageRef}
-            className="pointer-events-none absolute z-40 flex items-center justify-center text-center"
+            className="pointer-events-none absolute top-0 left-0 z-40 flex items-center justify-center text-center will-change-transform"
             style={{ opacity: 0 }}
           >
             <h2
@@ -1534,7 +1709,7 @@ export function FinalCtaSection() {
       <div
         id="contact"
         ref={contactWrapRef}
-        className="site-container relative z-20 pb-[var(--section-py)] pt-4 will-change-transform will-change-opacity"
+        className="site-container relative z-20 pb-[var(--section-py)] pt-4"
       >
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start lg:gap-8">
           {/* Left Column >=1024px: Action Strip + 3 Social Cards */}

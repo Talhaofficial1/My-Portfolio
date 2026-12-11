@@ -313,6 +313,7 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
   const progressRef = useRef(0);
   const prevScrollProgressRef = useRef(0);
   const introLaptopOpacityRef = useRef(0);
+  const openGuardCheckedRef = useRef(false);
   const tuningRef = useRef<HeroTuning>({ ...DEFAULT_TUNING });
   const heroLayoutRef = useRef<HeroLayoutState>({
     H: typeof window !== 'undefined' ? Math.round(window.visualViewport?.height || window.innerHeight || 900) : 900,
@@ -336,6 +337,7 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
         : 900,
   }));
   const [debugMode, setDebugMode] = useState(false);
+  const debugModeRef = useRef(false);
   const [debugOpen, setDebugOpen] = useState(true);
   const [copied, setCopied] = useState(false);
   const [tuning, setTuning] = useState<HeroTuning>(DEFAULT_TUNING);
@@ -346,30 +348,42 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
   const isShortViewport = viewport.h < 480;
 
   useEffect(() => {
-    const updateSize = () => {
+    let prevW = document.documentElement.clientWidth || window.innerWidth || 1440;
+    let prevH = Math.round(window.visualViewport?.height || window.innerHeight || 900);
+
+    const updateSize = (force = false) => {
       const w =
         document.documentElement.clientWidth ||
         window.innerWidth ||
         1440;
       const h = Math.round(window.visualViewport?.height || window.innerHeight || 900);
+      if (!force && Math.abs(w - prevW) <= 1 && Math.abs(h - prevH) <= 100) {
+        return;
+      }
+      prevW = w;
+      prevH = h;
       document.documentElement.style.setProperty('--vh', `${h}px`);
       setViewport({ w, h });
     };
-    updateSize();
-    window.addEventListener('resize', updateSize, { passive: true });
-    window.addEventListener('orientationchange', updateSize, { passive: true });
-    window.visualViewport?.addEventListener('resize', updateSize, { passive: true });
+    updateSize(true);
+    const onResize = () => updateSize(false);
+    const onOrientation = () => updateSize(true);
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('orientationchange', onOrientation, { passive: true });
+    window.visualViewport?.addEventListener('resize', onResize, { passive: true });
     return () => {
-      window.removeEventListener('resize', updateSize);
-      window.removeEventListener('orientationchange', updateSize);
-      window.visualViewport?.removeEventListener('resize', updateSize);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onOrientation);
+      window.visualViewport?.removeEventListener('resize', onResize);
     };
   }, []);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      setDebugMode(params.get('debug') === '1');
+      const active = params.get('debug') === '1';
+      setDebugMode(active);
+      debugModeRef.current = active;
     }
   }, []);
 
@@ -663,7 +677,9 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
         floor.style.opacity = String(1 - smoothstep(0.38, 0.68, p));
       }
 
-      publishHeroMetrics();
+      if (debugModeRef.current) {
+        publishHeroMetrics();
+      }
     },
     [publishHeroMetrics]
   );
@@ -798,8 +814,10 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
 
     applySequenceState(progressRef.current, introLaptopOpacityRef.current);
 
+    openGuardCheckedRef.current = false;
     if (progressRef.current <= 0.38) {
       runOpenLaptopGuard(progressRef.current >= 0.2);
+      openGuardCheckedRef.current = true;
     }
   }, [applySequenceState, runOpenLaptopGuard]);
 
@@ -909,7 +927,7 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
         }, 1.55);
       }
 
-      // 1-4. Pinned ScrollTrigger sequence (450vh desktop, 320vh mobile, scrub: 1)
+      // 1-4. Pinned ScrollTrigger sequence (180vh desktop, 135vh mobile, responsive scrub: 0.35)
       const scrollProxy = { progress: 0 };
 
       const scrollTl = gsap.timeline({
@@ -918,24 +936,34 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
           start: 'top top',
           end: () =>
             (document.documentElement.clientWidth || window.innerWidth) < 768
-              ? '+=320%'
-              : '+=450%',
+              ? '+=135%'
+              : '+=180%',
           pin: true,
-          scrub: 1,
+          scrub: 0.35,
           anticipatePin: 1,
           invalidateOnRefresh: true,
           onRefresh: () => {
             layoutHero();
+          },
+          onToggle: (self) => {
+            if (!pulseTween) return;
+            if (!self.isActive || self.progress > 0.36) {
+              pulseTween.pause();
+            } else if (pulseTween.paused()) {
+              pulseTween.play();
+            }
           },
           onUpdate: (self) => {
             if (self.progress > 0.02 && introLaptopOpacityRef.current < 1) {
               introTl.progress(1);
               introLaptopOpacityRef.current = 1;
             }
-            if (self.progress > 0.36 && pulseTween) {
-              pulseTween.pause();
-            } else if (self.progress <= 0.36 && pulseTween && pulseTween.paused()) {
-              pulseTween.play();
+            if (pulseTween) {
+              if (!self.isActive || self.progress > 0.36) {
+                if (!pulseTween.paused()) pulseTween.pause();
+              } else if (pulseTween.paused()) {
+                pulseTween.play();
+              }
             }
           },
         },
@@ -945,11 +973,10 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
           progressRef.current = nextP;
           applySequenceState(nextP, introLaptopOpacityRef.current);
 
-          // Check real open lid bounds whenever crossing 100% lid open (~0.22) or scrolling back into hold (<= 0.38)
+          // Check real open lid bounds once when crossing open peak if not yet guarded for current layout
           const crossedOpenForward = prevP < 0.215 && nextP >= 0.215;
-          const scrolledBackToOpen = prevP > 0.36 && nextP <= 0.36 && nextP >= 0.18;
-          const nearOpenPeak = nextP >= 0.2 && nextP <= 0.26;
-          if (crossedOpenForward || scrolledBackToOpen || nearOpenPeak) {
+          if (crossedOpenForward && !openGuardCheckedRef.current) {
+            openGuardCheckedRef.current = true;
             runOpenLaptopGuard(true);
           }
           prevScrollProgressRef.current = nextP;
@@ -963,14 +990,33 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
       }
     }, section);
 
-    // Run layoutHero on fonts ready, media ready, and debounced 120ms on resize/orientation/visualViewport
+    // Run layoutHero on fonts ready, media ready, and debounced 160ms on meaningful viewport resize
     let resizeDebounceTimer = 0;
+    let prevResizeW = window.innerWidth;
+    let prevResizeH = window.visualViewport?.height || window.innerHeight;
     const handleDebouncedResize = () => {
+      const nextW = window.innerWidth;
+      const nextH = window.visualViewport?.height || window.innerHeight;
+      if (Math.abs(nextW - prevResizeW) <= 1 && Math.abs(nextH - prevResizeH) <= 120) {
+        return;
+      }
+      prevResizeW = nextW;
+      prevResizeH = nextH;
       window.clearTimeout(resizeDebounceTimer);
       resizeDebounceTimer = window.setTimeout(() => {
         layoutHero();
         ScrollTrigger.refresh();
-      }, 120);
+      }, 160);
+    };
+
+    const handleOrientationResize = () => {
+      prevResizeW = window.innerWidth;
+      prevResizeH = window.visualViewport?.height || window.innerHeight;
+      window.clearTimeout(resizeDebounceTimer);
+      resizeDebounceTimer = window.setTimeout(() => {
+        layoutHero();
+        ScrollTrigger.refresh();
+      }, 200);
     };
 
     const handleReadyRelayout = () => {
@@ -986,14 +1032,14 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
 
     window.addEventListener('portfolio:media-ready', handleReadyRelayout);
     window.addEventListener('resize', handleDebouncedResize, { passive: true });
-    window.addEventListener('orientationchange', handleDebouncedResize, { passive: true });
+    window.addEventListener('orientationchange', handleOrientationResize, { passive: true });
     window.visualViewport?.addEventListener('resize', handleDebouncedResize, { passive: true });
 
     return () => {
       window.clearTimeout(resizeDebounceTimer);
       window.removeEventListener('portfolio:media-ready', handleReadyRelayout);
       window.removeEventListener('resize', handleDebouncedResize);
-      window.removeEventListener('orientationchange', handleDebouncedResize);
+      window.removeEventListener('orientationchange', handleOrientationResize);
       window.visualViewport?.removeEventListener('resize', handleDebouncedResize);
       ctx.revert();
     };

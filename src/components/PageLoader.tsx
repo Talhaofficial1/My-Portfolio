@@ -14,7 +14,7 @@ export function PageLoader() {
     }
     const timer = window.setTimeout(() => {
       setVisible(false);
-    }, 1150);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [reducedMotion]);
 
@@ -23,8 +23,8 @@ export function PageLoader() {
       {visible && (
         <motion.div
           initial={{ opacity: 1 }}
-          exit={{ opacity: 0, transition: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
-          className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#07050d]"
+          exit={{ opacity: 0, transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] } }}
+          className="pointer-events-none fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#07050d]"
           aria-hidden="true"
         >
           <div className="relative flex items-center justify-center">

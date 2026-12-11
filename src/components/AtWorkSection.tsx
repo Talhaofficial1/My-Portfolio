@@ -38,9 +38,9 @@ export function AtWorkSection() {
         scrollTrigger: {
           trigger: section,
           start: 'top top',
-          end: isMobile ? '+=650' : '+=950',
+          end: isMobile ? '+=340' : '+=480',
           pin: true,
-          scrub: 0.9,
+          scrub: 0.35,
           anticipatePin: 1,
           invalidateOnRefresh: true,
         },
@@ -97,7 +97,8 @@ export function AtWorkSection() {
         ref={imageRef}
         src={PROFILE.assets.sceneDesk}
         alt="Muhammad Talha working late at night at a minimalist desk setup"
-        loading="eager"
+        loading="lazy"
+        decoding="async"
         width={1920}
         height={1080}
         referrerPolicy="no-referrer"

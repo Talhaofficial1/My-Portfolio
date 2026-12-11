@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import Matter from 'matter-js';
 import { ArrowUpRight, Code2, Film, Layers, Play, RotateCcw } from 'lucide-react';
 import { resolveProjectThumbnail } from '../data/portfolioData';
@@ -92,11 +92,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
 
   const openProjectPage = useCallback(
     (project: ProjectItem) => {
-      const targetUrl = `/project/${encodeURIComponent(project.id)}`;
-      const win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
-      if (!win) {
-        navigate(targetUrl);
-      }
+      navigate(`/project/${encodeURIComponent(project.id)}`);
     },
     [navigate]
   );
@@ -144,6 +140,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
         dims.h / 2 + 16,
         Math.min(height - dims.h / 2 - 16, dims.h / 2 + 24 + row * rowStep)
       );
+      Matter.Sleeping.set(body, false);
       Matter.Body.setPosition(body, { x, y });
       Matter.Body.setVelocity(body, { x: (idx - 2) * 0.55, y: 0 });
       Matter.Body.setAngularVelocity(body, 0);
@@ -162,6 +159,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
     const isPhone = width < 640;
 
     const engine = Matter.Engine.create({
+      enableSleeping: true,
       gravity: { x: 0, y: 0.24, scale: 0.001 },
     });
     engineRef.current = engine;
@@ -227,11 +225,23 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
     const mouse = Matter.Mouse.create(stage);
     const mouseAny = mouse as unknown as {
       mousewheel?: EventListener;
+      mousemove?: EventListener;
+      mousedown?: EventListener;
+      mouseup?: EventListener;
       element: HTMLElement;
     };
     if (mouseAny.mousewheel) {
       mouse.element.removeEventListener('wheel', mouseAny.mousewheel);
       mouse.element.removeEventListener('DOMMouseScroll', mouseAny.mousewheel);
+    }
+    if (mouseAny.mousemove) {
+      mouse.element.removeEventListener('touchmove', mouseAny.mousemove);
+    }
+    if (mouseAny.mousedown) {
+      mouse.element.removeEventListener('touchstart', mouseAny.mousedown);
+    }
+    if (mouseAny.mouseup) {
+      mouse.element.removeEventListener('touchend', mouseAny.mouseup);
     }
 
     const mouseConstraint = Matter.MouseConstraint.create(engine, {
@@ -246,14 +256,45 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
 
     const runner = Matter.Runner.create();
     runnerRef.current = runner;
-    Matter.Runner.run(runner, engine);
+    let isStageVisible = true;
+    let running = false;
 
     const loop = () => {
+      if (!running) return;
+      if (!bodies.every((b) => b.isSleeping)) {
+        syncDomOnce();
+      }
+      rafIdRef.current = requestAnimationFrame(loop);
+    };
+
+    const startPhysics = () => {
+      if (running) return;
+      running = true;
+      Matter.Runner.run(runner, engine);
       syncDomOnce();
       rafIdRef.current = requestAnimationFrame(loop);
     };
+
+    const stopPhysics = () => {
+      if (!running) return;
+      running = false;
+      cancelAnimationFrame(rafIdRef.current);
+      Matter.Runner.stop(runner);
+    };
+
     syncDomOnce();
-    rafIdRef.current = requestAnimationFrame(loop);
+    const visibilityObserver = new IntersectionObserver(
+      (entries) => {
+        isStageVisible = Boolean(entries[0]?.isIntersecting);
+        if (isStageVisible) {
+          startPhysics();
+        } else {
+          stopPhysics();
+        }
+      },
+      { rootMargin: '150px 0px' }
+    );
+    visibilityObserver.observe(stage);
 
     const resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
@@ -303,9 +344,13 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
     resizeObserver.observe(stage);
 
     return () => {
-      cancelAnimationFrame(rafIdRef.current);
+      visibilityObserver.disconnect();
+      stopPhysics();
       resizeObserver.disconnect();
-      Matter.Runner.stop(runner);
+      if (mouseAny.mousemove) mouse.element.removeEventListener('mousemove', mouseAny.mousemove);
+      if (mouseAny.mousedown) mouse.element.removeEventListener('mousedown', mouseAny.mousedown);
+      if (mouseAny.mouseup) mouse.element.removeEventListener('mouseup', mouseAny.mouseup);
+      Matter.Mouse.clearSourceEvents(mouse);
       Matter.World.clear(engine.world, false);
       Matter.Engine.clear(engine);
       runnerRef.current = null;
@@ -314,7 +359,11 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
     };
   }, [layoutSignature, displayedProjects, reducedMotion, syncDomOnce, applyCardBoxSizes]);
 
-  const handleCardPointerDown = (projectId: string, e: React.PointerEvent) => {
+  const handleCardPointerDown = (projectId: string, idx: number, e: React.PointerEvent) => {
+    const body = bodiesRef.current[idx];
+    if (body) {
+      Matter.Sleeping.set(body, false);
+    }
     pointerDownPos.current = { x: e.clientX, y: e.clientY };
     setDraggingId(projectId);
   };
@@ -392,11 +441,9 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                   project.cardLayout === 'wide' ? 'sm:col-span-2 lg:col-span-2' : '';
 
                 return (
-                  <a
+                  <Link
                     key={project.id}
-                    href={`/project/${encodeURIComponent(project.id)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    to={`/project/${encodeURIComponent(project.id)}`}
                     className={`group overflow-hidden rounded-2xl border bg-[#120e1e] text-left transition-all duration-200 ${layoutSpan} ${
                       project.hasPerson ? 'hover:-translate-y-0.5' : getHoverClasses(project.hoverEffect)
                     }`}
@@ -425,6 +472,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                           src={thumb}
                           alt={project.title}
                           loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onLoad={() =>
                             setImageLoaded((prev) => ({ ...prev, [project.id]: true }))
@@ -467,7 +515,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                         {project.title}
                       </h3>
                     </div>
-                  </a>
+                  </Link>
                 );
               })}
             </div>
@@ -502,7 +550,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                     ref={(el) => {
                       cardRefs.current[idx] = el;
                     }}
-                    onPointerDown={(e) => handleCardPointerDown(project.id, e)}
+                    onPointerDown={(e) => handleCardPointerDown(project.id, idx, e)}
                     onPointerUp={(e) => handleCardPointerUp(project, e)}
                     onPointerEnter={() => setHoveredId(project.id)}
                     onPointerLeave={() => setHoveredId(null)}
@@ -515,9 +563,9 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                         openProjectPage(project);
                       }
                     }}
-                    aria-label={`Open ${project.title} project page in new tab`}
+                    aria-label={`Open ${project.title} project page`}
                     style={{
-                      touchAction: 'none',
+                      touchAction: 'pan-y',
                       borderColor:
                         isDragging || isHovered ? project.accentColor : `${project.accentColor}45`,
                       boxShadow: isDragging
@@ -552,6 +600,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                           src={thumb}
                           alt={project.title}
                           loading="lazy"
+                          decoding="async"
                           draggable={false}
                           referrerPolicy="no-referrer"
                           onLoad={() =>
@@ -590,7 +639,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                       {isVideo && (
                         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
                           <span
-                            className="flex h-10 w-10 items-center justify-center rounded-full border bg-[#07050d]/85 text-white shadow-lg backdrop-blur-sm"
+                            className="flex h-10 w-10 items-center justify-center rounded-full border bg-[#07050d]/85 text-white shadow-lg"
                             style={{ borderColor: `${project.accentColor}88` }}
                           >
                             <Play className="ml-0.5 h-4 w-4 fill-white text-white" />
@@ -599,7 +648,7 @@ export function FeaturedWorkSection({ projects }: FeaturedWorkSectionProps) {
                       )}
                     </div>
 
-                    <div className="flex shrink-0 items-center justify-between gap-2 bg-[#0b0814]/90 p-2.5 backdrop-blur-md sm:p-3.5">
+                    <div className="flex shrink-0 items-center justify-between gap-2 bg-[#0b0814]/95 p-2.5 sm:p-3.5">
                       <div className="min-w-0">
                         <p
                           className="truncate font-mono text-[9px] uppercase tracking-wider sm:text-[10px]"

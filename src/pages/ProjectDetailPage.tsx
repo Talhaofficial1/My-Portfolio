@@ -16,6 +16,7 @@ import { Footer } from '../components/Footer';
 import { SocialBrandIcon } from '../components/SocialIcons';
 import { PROFILE, resolveProjectPreview, resolveProjectThumbnail } from '../data/portfolioData';
 import { SOCIAL_LINKS, SOCIAL_URLS } from '../data/social';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import type { ProjectCategory, ProjectItem } from '../types/portfolio';
 import {
   findProjectByParam,
@@ -26,6 +27,7 @@ import {
 interface ProjectDetailPageProps {
   projects: ProjectItem[];
   onOpenAdmin: () => void;
+  onBackToPortfolio?: () => void;
 }
 
 function CategoryIcon({
@@ -52,9 +54,14 @@ function splitHeadlineAccent(title: string): { lead: string; accent: string } {
   };
 }
 
-export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPageProps) {
+export function ProjectDetailPage({
+  projects,
+  onOpenAdmin,
+  onBackToPortfolio,
+}: ProjectDetailPageProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const reducedMotion = usePrefersReducedMotion();
 
   const project = useMemo(() => findProjectByParam(id, projects), [id, projects]);
   const currentIndex = useMemo(
@@ -91,10 +98,19 @@ export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPagePr
   }, [project]);
 
   const handleBackToPortfolio = () => {
+    if (onBackToPortfolio) {
+      onBackToPortfolio();
+      return;
+    }
     navigate('/');
     window.setTimeout(() => {
-      document.querySelector('#work')?.scrollIntoView({ behavior: 'smooth' });
-    }, 80);
+      const el = document.querySelector<HTMLElement>('#work');
+      if (!el) return;
+      const headerEl = document.querySelector<HTMLElement>('header.site-header');
+      const navH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 68;
+      const top = Math.max(0, Math.round(window.scrollY + el.getBoundingClientRect().top - navH));
+      window.scrollTo({ top, behavior: reducedMotion ? 'auto' : 'smooth' });
+    }, 100);
   };
 
   if (!project) {
@@ -162,9 +178,9 @@ export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPagePr
 
         {/* Hero Section */}
         <motion.section
-          initial={{ opacity: 0, y: 18 }}
+          initial={reducedMotion ? false : { opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+          transition={reducedMotion ? { duration: 0 } : { duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
           className="site-container relative z-10 pb-[clamp(2rem,5svh,3rem)] pt-[clamp(1.75rem,5svh,3.5rem)] text-center"
         >
           <div className="mb-6 flex justify-center">
@@ -211,9 +227,11 @@ export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPagePr
 
         {/* Big Preview Inside Browser-Window Frame (16:9 full container width) */}
         <motion.section
-          initial={{ opacity: 0, scale: 0.96, y: 16 }}
+          initial={reducedMotion ? false : { opacity: 0, scale: 0.96, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+          transition={
+            reducedMotion ? { duration: 0 } : { duration: 0.45, delay: 0.08, ease: [0.16, 1, 0.3, 1] }
+          }
           className="site-container relative z-10 pb-[clamp(2.5rem,6svh,3.75rem)]"
         >
           <div
@@ -573,11 +591,9 @@ export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPagePr
                   const thumb = resolveProjectThumbnail(item);
                   const hasErr = moreImgErrors[item.id];
                   return (
-                    <a
+                    <Link
                       key={item.id}
-                      href={`/project/${encodeURIComponent(item.id)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      to={`/project/${encodeURIComponent(item.id)}`}
                       className="hover-card-lift group overflow-hidden rounded-2xl border bg-[#0d0917] transition-all duration-200"
                       style={{
                         borderColor: `${item.accentColor}40`,
@@ -590,6 +606,7 @@ export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPagePr
                             src={thumb}
                             alt={item.title}
                             loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             onError={() =>
                               setMoreImgErrors((prev) => ({ ...prev, [item.id]: true }))
@@ -628,7 +645,7 @@ export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPagePr
                           />
                         </h3>
                       </div>
-                    </a>
+                    </Link>
                   );
                 })}
               </div>
@@ -638,7 +655,9 @@ export function ProjectDetailPage({ projects, onOpenAdmin }: ProjectDetailPagePr
       </main>
 
       <Footer
-        onBackToTop={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+        onBackToTop={() =>
+          window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' })
+        }
         onOpenAdmin={onOpenAdmin}
       />
     </div>
